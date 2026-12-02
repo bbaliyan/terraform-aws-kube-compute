@@ -211,7 +211,8 @@ resource "aws_vpc_security_group_egress_rule" "cluster_all" {
 module "boot_steps" {
   source = "../boot-steps"
 
-  aws_provider_id = var.aws_provider_id
+  aws_provider_id      = var.aws_provider_id
+  pod_identity_enabled = var.pod_identity != null
 }
 
 module "node_bootstrap" {
@@ -247,6 +248,8 @@ module "node_bootstrap" {
   platform_helm_values_object     = each.key == "0" ? var.platform_helm_values_object : null
   extra_tags                      = var.extra_tags
   provider_steps                  = module.boot_steps.steps
+  service_account_issuer_url      = try(var.pod_identity.issuer_url, null)
+  service_account_keys_s3         = each.key == "0" && var.pod_identity != null ? { bucket = var.pod_identity.keys_bucket, region = var.aws_region } : null
   graceful_shutdown               = var.graceful_shutdown
   os_auto_updates                 = var.os_auto_updates
 }
@@ -404,9 +407,10 @@ resource "aws_vpc_security_group_egress_rule" "node_all" {
 module "node_iam" {
   source = "../node-iam"
 
-  name_prefix = local.node_iam_name_prefix
-  tags        = local.common_tags
-  aws_region  = var.aws_region
+  name_prefix           = local.node_iam_name_prefix
+  tags                  = local.common_tags
+  aws_region            = var.aws_region
+  attach_ebs_csi_policy = var.attach_ebs_csi_policy
 }
 
 # One instance per control-plane node; key "0" is genesis. The precondition fails plan
@@ -439,7 +443,7 @@ resource "aws_instance" "control_plane" {
   metadata_options {
     http_endpoint               = "enabled"
     http_tokens                 = "required"
-    http_put_response_hop_limit = 3
+    http_put_response_hop_limit = var.imds_hop_limit
   }
 
   root_block_device {

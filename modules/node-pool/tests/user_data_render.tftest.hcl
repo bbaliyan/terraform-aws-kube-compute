@@ -34,7 +34,7 @@ run "user_data_is_unchanged" {
   command = plan
 
   assert {
-    condition     = sha256(aws_launch_template.node["t3a.large"].user_data) == "5b5ca1e311eefb9eebe3b50f33bee700e28a361597efa7be554703aea2a6818a"
+    condition     = sha256(aws_launch_template.node["t3a.large"].user_data) == "708b6b755efad0c0c02b2f7e8d167f7ac43693337b8838b431f46c5454b547a0"
     error_message = "the launch template user data must render as before: got ${try(nonsensitive(sha256(aws_launch_template.node["t3a.large"].user_data)), "?")}"
   }
 }

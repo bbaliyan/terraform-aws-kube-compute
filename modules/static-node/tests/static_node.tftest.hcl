@@ -131,10 +131,10 @@ run "each_node_gets_its_own_hostname_and_the_groups_taints" {
   assert {
     condition = anytrue([
       for f in yamldecode(module.node_bootstrap["1"].cloud_init_user_data).write_files :
-      !strcontains(base64decode(f.content), "/kube-compute/example/agent-token'\nAGENT")
+      strcontains(base64decode(f.content), "AGENT_TOKEN_SSM_PARAMETER='/kube-compute/example/agent-token'") && strcontains(base64decode(f.content), "AGENT_TOKEN=''")
       if f.path == "/opt/kube-compute/secrets.env"
     ])
-    error_message = "the join token itself must never be in user_data -- only the SSM fetch command that retrieves it at boot"
+    error_message = "the join token itself must never be in user_data -- only the SSM parameter name that the node reads it from at boot"
   }
   assert {
     condition     = length(output.node_taints) == 1 && output.node_taints[0] == "dedicated=true:NoSchedule"
@@ -211,4 +211,23 @@ run "an_image_is_required" {
     os_image_name   = null
   }
   expect_failures = [var.os_image_name]
+}
+
+run "imds_hop_limit_can_drop_to_one" {
+  command = plan
+
+  override_data {
+    target = data.aws_subnet.selected
+    values = { availability_zone = "eu-west-1a", vpc_id = "vpc-mock" }
+  }
+
+  variables {
+    group_name     = "platform"
+    imds_hop_limit = 1
+  }
+
+  assert {
+    condition     = alltrue([for k, i in aws_instance.node : i.metadata_options[0].http_tokens == "required" && i.metadata_options[0].http_put_response_hop_limit == 1])
+    error_message = "imds_hop_limit = 1 must reach every instance, and IMDSv2 must stay required"
+  }
 }

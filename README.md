@@ -8,6 +8,7 @@
 > | `.` | `modules/aws-cluster` |
 > | `modules/control-plane` | `modules/aws-control-plane` |
 > | `modules/node-pool` | `modules/aws-node-pool` |
+> | `modules/pod-identity` | `modules/aws-pod-identity` |
 > | `modules/static-node` | `modules/aws-static-node` |
 > | `modules/boot-steps` | `modules/aws-boot-steps` |
 > | `modules/node-iam` | `modules/aws-node-iam` |
@@ -30,7 +31,7 @@ module "cluster" {
   aws_region            = "eu-west-1"
   allowed_ingress_cidrs = ["10.0.0.0/24"]
   subnet_names          = ["private-az1", "private-az2"]
-  os_image_name         = "almalinux10-*-kube-image-v1.36.2-*"
+  os_image_name         = "almalinux10-*-kube-node-v1.36.2-*"
   instance_type         = "t4g.large"
 
   static_nodes = {
@@ -138,6 +139,43 @@ After Cilium is Ready, the first server removes the Cilium file from the RKE2 ma
 - `platform_node_iam_role_name` resolves to its role.
 
 Without it, all of that stays on the control plane.
+
+## Instance metadata service
+
+The instance metadata service serves the node's user data, which holds the cluster join
+token, and the node role's credentials. The platform Application turns on kube-platform's
+`imdsGuard`, a Cilium policy that blocks the service for pods outside an allow list. It
+also always passes `awsRegion`, which the guard needs.
+
+The allow list is the platform's own namespaces: `kube-system`, `external-secrets`,
+`cluster-autoscaler` and `external-dns`. If a workload of yours uses the service, add its
+namespace to `imds_allowed_extra_namespaces`. Pods on the host network are never blocked.
+
+To turn the guard off, pass `imdsGuard = { enabled = false }` in
+`platform_helm_values_object`. That key replaces the module's guard values.
+
+### With pod identity
+
+This section is AWS only. Proxmox has no metadata service.
+
+If `pod_identity_enabled` is true, the platform workloads get their credentials from pod
+identity roles and not from the node role. The module then does this:
+
+- It sets the metadata hop limit to 1 on the control plane, static nodes and autoscaled nodes.
+  Only processes on the host network can reach the service. The default is 3.
+- It removes the EBS CSI policy from every node role.
+- It removes the cluster-autoscaler statements from the platform node role.
+- It passes an empty allow list to `imdsGuard`, so the guard blocks every pod. The guard stays
+  on as a second layer. Only `imds_allowed_extra_namespaces` stays on the list.
+
+The node roles keep the SSM core policy and the agent token read. The control-plane role
+keeps the cloud controller manager statements and the key publish permission, because those
+run on the host network.
+
+Warning: a policy that you attach to the node role for external-dns or External Secrets stops
+working at hop limit 1. It fails without a plan error. To keep it working, pass
+`external_dns_hosted_zone_ids` or `external_secrets_ssm_path_prefixes`. The module then
+creates the workload roles.
 
 ## Autoscaling
 
@@ -325,6 +363,9 @@ the instances it launches later.
 | <a name="input_control_plane_subnets"></a> [control\_plane\_subnets](#input\_control\_plane\_subnets) | Map of availability zone -> subnet id for control-plane placement, required when control\_plane\_count > 1. Ignored when control\_plane\_count = 1 — use subnet\_id/subnet\_name instead. | `map(string)` | `null` | no |
 | <a name="input_dns_servers"></a> [dns\_servers](#input\_dns\_servers) | Upstream DNS resolver IPs. They give kubelet a resolv-conf with no search domain, so a node search domain cannot match the wildcard cluster record. Null keeps the kubelet default. 169.254.169.253 is the Amazon-provided resolver. | `list(string)` | `null` | no |
 | <a name="input_endpoint_mode"></a> [endpoint\_mode](#input\_endpoint\_mode) | How joining nodes reach the registration endpoint once control\_plane\_count > 1 (ignored for control\_plane\_count = 1): "loadbalancer" (default) creates an internal NLB; "dns" creates Route53 multivalue-answer A records; "static" uses static\_registration\_address verbatim. | `string` | `"loadbalancer"` | no |
+| <a name="input_external_dns_hosted_zone_ids"></a> [external\_dns\_hosted\_zone\_ids](#input\_external\_dns\_hosted\_zone\_ids) | Route53 hosted zone IDs that external-dns may change through its own pod identity role. An empty list creates no role: external-dns keeps using the node role. | `list(string)` | `[]` | no |
+| <a name="input_external_secrets_ssm_path_prefixes"></a> [external\_secrets\_ssm\_path\_prefixes](#input\_external\_secrets\_ssm\_path\_prefixes) | SSM parameter path prefixes, such as /platform/, that External Secrets may read through its own pod identity role. Each starts with a slash. An empty list creates no role: External Secrets keeps using the node role. | `list(string)` | `[]` | no |
+| <a name="input_external_secrets_ssm_region"></a> [external\_secrets\_ssm\_region](#input\_external\_secrets\_ssm\_region) | Region of the SSM parameters that the External Secrets role may read. Null uses aws\_region. The platform secret stores must use the same region. | `string` | `null` | no |
 | <a name="input_extra_tags"></a> [extra\_tags](#input\_extra\_tags) | Additional tags applied to every AWS resource this module creates (EC2 instance, root EBS volume, security group, IAM role), and forwarded to node-bootstrap so platform-managed resources (e.g. CSI-provisioned storage) can tag themselves consistently. | `map(string)` | `{}` | no |
 | <a name="input_gitops_platform_enabled"></a> [gitops\_platform\_enabled](#input\_gitops\_platform\_enabled) | Whether to bootstrap kube-platform at all. false = a bare RKE2+Cilium cluster, no Argo CD/platform Application. | `bool` | `true` | no |
 | <a name="input_gitops_platform_repo_url_override"></a> [gitops\_platform\_repo\_url\_override](#input\_gitops\_platform\_repo\_url\_override) | Override for kube-platform's repo URL. Null (the default) passes through to node-bootstrap, which falls back to its own pinned default — this module is not the source of truth for the pin. | `string` | `null` | no |
@@ -335,6 +376,7 @@ the instances it launches later.
 | <a name="input_graceful_shutdown"></a> [graceful\_shutdown](#input\_graceful\_shutdown) | How long kubelet delays an OS shutdown to evict pods. critical\_seconds is the part reserved for critical pods and must leave room for an ordinary pod's terminationGracePeriodSeconds. Null disables it. Keep the total well under 2 minutes. | <pre>object({<br/>    seconds          = optional(number, 90)<br/>    critical_seconds = optional(number, 30)<br/>  })</pre> | `{}` | no |
 | <a name="input_hosted_zone_id"></a> [hosted\_zone\_id](#input\_hosted\_zone\_id) | Route53 hosted zone ID. Alternative to hosted\_zone\_name. Requires cluster\_domain to be set. Null = create no record; register DNS yourself using the wildcard\_dns\_name output. | `string` | `null` | no |
 | <a name="input_hosted_zone_name"></a> [hosted\_zone\_name](#input\_hosted\_zone\_name) | Name of the Route53 private hosted zone. Alternative to hosted\_zone\_id. Requires cluster\_domain to be set. | `string` | `null` | no |
+| <a name="input_imds_allowed_extra_namespaces"></a> [imds\_allowed\_extra\_namespaces](#input\_imds\_allowed\_extra\_namespaces) | Namespaces whose pods may reach the instance metadata service, on top of the platform's own (kube-system, external-secrets, cluster-autoscaler, external-dns). Other pods are blocked. A pod in the list can read the node's user data and role credentials. | `list(string)` | `[]` | no |
 | <a name="input_ingress_ports"></a> [ingress\_ports](#input\_ingress\_ports) | TCP ports opened on the control-plane security group: 443/80 Traefik, 6443 Kubernetes API. Never add 22 (SSH). | `list(number)` | <pre>[<br/>  80,<br/>  443,<br/>  6443<br/>]</pre> | no |
 | <a name="input_instance_type"></a> [instance\_type](#input\_instance\_type) | EC2 instance type (bundles vCPU + memory) for the control-plane node(s). CPU arch (arm64/x86\_64) is derived from the family prefix for AMI selection. | `string` | `"m7g.medium"` | no |
 | <a name="input_orphan_volume_cleanup"></a> [orphan\_volume\_cleanup](#input\_orphan\_volume\_cleanup) | Delete the cluster's dynamically provisioned EBS volumes on destroy, found by their ClusterName tag. Turn it off where a volume must outlive the cluster, for example a Retain PersistentVolume. With it off, a destroy keeps every data volume. | `bool` | `true` | no |
@@ -344,6 +386,7 @@ the instances it launches later.
 | <a name="input_platform_extra_helm_parameters"></a> [platform\_extra\_helm\_parameters](#input\_platform\_extra\_helm\_parameters) | Additional Helm parameters forwarded verbatim to the kube-platform bootstrap Application. | `map(string)` | `{}` | no |
 | <a name="input_platform_helm_values_object"></a> [platform\_helm\_values\_object](#input\_platform\_helm\_values\_object) | Arbitrary object forwarded to the platform Application as helm.valuesObject. | `any` | `null` | no |
 | <a name="input_platform_node_group"></a> [platform\_node\_group](#input\_platform\_node\_group) | static\_nodes key of the group that runs the platform stack, ingress included. That group's node-group label pins the platform components, it alone takes the ingress security group, and the wildcard DNS record points at it. Null keeps all of that on the control plane. | `string` | `null` | no |
+| <a name="input_pod_identity_enabled"></a> [pod\_identity\_enabled](#input\_pod\_identity\_enabled) | Create the pod identity token issuer (a private S3 bucket behind CloudFront) and one IAM role per platform workload. False creates nothing. Later changes that use pod identity depend on this input. | `bool` | `false` | no |
 | <a name="input_power_schedule"></a> [power\_schedule](#input\_power\_schedule) | When nodes run. days uses EventBridge Scheduler form (MON-FRI); unset means every day. At stop\_time the control plane and static nodes stop and autoscaled groups scale to zero. start\_time starts them again; without it the cluster stays stopped. Times are HH:MM in timezone. Null: always running. | <pre>object({<br/>    stop_time  = string<br/>    timezone   = string<br/>    start_time = optional(string)<br/>    days       = optional(string)<br/>  })</pre> | `null` | no |
 | <a name="input_registry_mirror_url"></a> [registry\_mirror\_url](#input\_registry\_mirror\_url) | Optional OCI registry mirror (Nexus/Harbor/Artifactory/any). Null = pull from upstream. | `string` | `null` | no |
 | <a name="input_root_volume_size_gb"></a> [root\_volume\_size\_gb](#input\_root\_volume\_size\_gb) | Root EBS volume size (GB) for the control-plane node(s). Covers OS + container image cache. | `number` | `20` | no |
@@ -381,6 +424,9 @@ the instances it launches later.
 | <a name="output_node_iam_role_name"></a> [node\_iam\_role\_name](#output\_node\_iam\_role\_name) | IAM role name attached to the control-plane node(s). Reference this in your consumer repo to attach additional policies (e.g. SSM Parameter Store read access for ESO). |
 | <a name="output_node_provider"></a> [node\_provider](#output\_node\_provider) | Provider identifier ('aws'). |
 | <a name="output_platform_node_iam_role_name"></a> [platform\_node\_iam\_role\_name](#output\_platform\_node\_iam\_role\_name) | IAM role of the nodes running the platform stack: platform\_node\_group's, or the control plane's when none is set. Policies for platform controllers that authenticate as their node, such as External Secrets, belong on it. |
+| <a name="output_pod_identity_issuer_url"></a> [pod\_identity\_issuer\_url](#output\_pod\_identity\_issuer\_url) | Null unless pod\_identity\_enabled. The service account token issuer URL: a CloudFront domain with no trailing slash. The IAM OIDC provider and every pod identity role trust it. |
+| <a name="output_pod_identity_keys_put_policy_json"></a> [pod\_identity\_keys\_put\_policy\_json](#output\_pod\_identity\_keys\_put\_policy\_json) | Null unless pod\_identity\_enabled. IAM policy that allows s3:PutObject on the one signing keys object. It is attached to the control-plane role. |
+| <a name="output_pod_identity_role_arns"></a> [pod\_identity\_role\_arns](#output\_pod\_identity\_role\_arns) | Null unless pod\_identity\_enabled. Map of workload to pod identity IAM role ARN, with the keys ebs\_csi, cluster\_autoscaler, external\_dns and external\_secrets. A role that was not created is null. |
 | <a name="output_registration_address"></a> [registration\_address](#output\_registration\_address) | Address workers/joining servers use to reach the cluster API. |
 | <a name="output_static_nodes"></a> [static\_nodes](#output\_static\_nodes) | Map of group name -> {node\_provider, node\_refs, instance\_ids, private\_ips, availability\_zone, node\_arch, node\_iam\_role\_name, node\_labels, node\_taints}. |
 | <a name="output_subnet_id"></a> [subnet\_id](#output\_subnet\_id) | Subnet ID the genesis control-plane node launched into. |

@@ -114,6 +114,12 @@ variable "platform_helm_values_object" {
   default     = null
 }
 
+variable "imds_allowed_extra_namespaces" {
+  description = "Namespaces whose pods may reach the instance metadata service, on top of the platform's own (kube-system, external-secrets, cluster-autoscaler, external-dns). Other pods are blocked. A pod in the list can read the node's user data and role credentials."
+  type        = list(string)
+  default     = []
+}
+
 variable "extra_tags" {
   description = "Additional tags applied to every AWS resource this module creates (EC2 instance, root EBS volume, security group, IAM role), and forwarded to node-bootstrap so platform-managed resources (e.g. CSI-provisioned storage) can tag themselves consistently."
   type        = map(string)
@@ -383,3 +389,27 @@ variable "control_plane_node_name_template" {
   default     = null
 }
 
+
+variable "external_dns_hosted_zone_ids" {
+  description = "Route53 hosted zone IDs that external-dns may change through its own pod identity role. An empty list creates no role: external-dns keeps using the node role."
+  type        = list(string)
+  default     = []
+}
+
+variable "external_secrets_ssm_path_prefixes" {
+  description = "SSM parameter path prefixes, such as /platform/, that External Secrets may read through its own pod identity role. Each starts with a slash. An empty list creates no role: External Secrets keeps using the node role."
+  type        = list(string)
+  default     = []
+}
+
+variable "external_secrets_ssm_region" {
+  description = "Region of the SSM parameters that the External Secrets role may read. Null uses aws_region. The platform secret stores must use the same region."
+  type        = string
+  default     = null
+}
+
+variable "pod_identity_enabled" {
+  description = "Create the pod identity token issuer (a private S3 bucket behind CloudFront) and one IAM role per platform workload. False creates nothing. Later changes that use pod identity depend on this input."
+  type        = bool
+  default     = false
+}

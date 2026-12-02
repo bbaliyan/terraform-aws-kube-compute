@@ -335,3 +335,29 @@ variable "node_name_template" {
   }
 }
 
+
+variable "pod_identity" {
+  description = "Pod identity. issuer_url is the service-account-issuer flag of every server. keys_bucket is the S3 bucket where the genesis node publishes keys.json. Every node then sets its providerID and zone, region and instance-type labels. Null leaves it off. Changing it replaces the nodes."
+  type = object({
+    issuer_url  = string
+    keys_bucket = string
+  })
+  default = null
+}
+
+variable "imds_hop_limit" {
+  description = "IMDSv2 http_put_response_hop_limit of the nodes. 3 lets a pod reach the metadata service through Cilium's two pod-network hops. 1 keeps pods away from it: only host-network processes reach it. AWS only: Proxmox has no metadata service."
+  type        = number
+  default     = 3
+
+  validation {
+    condition     = var.imds_hop_limit >= 1 && var.imds_hop_limit <= 64 && var.imds_hop_limit == floor(var.imds_hop_limit)
+    error_message = "imds_hop_limit must be a whole number from 1 to 64."
+  }
+}
+
+variable "attach_ebs_csi_policy" {
+  description = "Attach AmazonEBSCSIDriverPolicy to the node role. On by default, because the EBS CSI controller can run on any node. Set false when the driver uses a pod identity role instead."
+  type        = bool
+  default     = true
+}

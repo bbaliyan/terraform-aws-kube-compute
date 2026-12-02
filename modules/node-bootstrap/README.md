@@ -122,8 +122,10 @@ The module also writes the files the program reads:
   that the rejoin probe found and, on an agent, the fetched token.
 - **`node.env`** (0644) — configuration for the program. Every key is always defined,
   empty where a role does not use it, so the program runs under `set -u`.
-- **`secrets.env`** (0600), on an agent only — the agent token fetch command. The
-  program deletes it when the boot succeeds. If the boot fails, it stays for diagnosis.
+- **`secrets.env`** (0600), on an agent only — the agent token, or the SSM parameter name
+  and region the node reads it from. The program deletes it when the boot succeeds. If the
+  boot fails, it stays for diagnosis. cloud-init keeps its own copy of the user data, so
+  the token is not gone from the node.
 
 The trusted CA is a `write_files` entry and a `runcmd` entry (`update-ca-trust extract`).
 There is no registry mirror check at boot.
@@ -239,8 +241,8 @@ all of it.
 
 ## OS updates
 
-`os_auto_updates` installs `dnf-automatic` and `yum-utils` once the node has joined,
-and enables `dnf-automatic-install.timer`, which installs updates daily and never
+`os_auto_updates` configures `dnf-automatic` once the node has joined (the kube-images
+image carries the packages) and enables `dnf-automatic-install.timer`, which installs updates daily and never
 reboots. The timer runs at 06:00 and also 15 minutes after every boot. So a node that is powered off at 06:00, such as one on a power schedule, still updates. `rke2-server`, `rke2-agent` and `rke2-common` are excluded in `dnf.conf`, so
 RKE2 only moves through system-upgrade-controller; `rke2-selinux` still updates.
 `needs-restarting -r` from `yum-utils` is what kube-platform's os-updates collector
@@ -251,12 +253,12 @@ reads to report that a node needs a reboot. False leaves the node's packages as 
 - The CNI is always Cilium. On a genesis node, the boot program applies the Cilium
   manifest from the platform ref. `config.yaml` sets `disable: [rke2-cilium]` so RKE2's
   own Cilium chart never runs.
-- `cluster_token`, `cluster_agent_token`, `agent_token_fetch_command` and
+- `cluster_token`, `cluster_agent_token`, `agent_token` and
   `trusted_ca_pem` are `sensitive = true`. They reach the node only in the base64
   `write_files` of the payload, such as the 0600 `/etc/rancher/rke2/config.yaml`.
   `server-join` receives `cluster_token` the same way `server-init` does. Only `worker`
-  runs `agent_token_fetch_command`, to read the agent token from the provider's secret
-  store.
+  reads the agent token: from `agent_token` as it is, or from the SSM parameter in
+  `agent_token_ssm` with its node role. It never evaluates a command.
 - `aws-node-pool` sets `set_hostname = false`, because every member of a pool shares one
   rendered payload.
 
@@ -267,7 +269,8 @@ reads to report that a node needs a reboot. False leaves the node's packages as 
 
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
-| <a name="input_agent_token_fetch_command"></a> [agent\_token\_fetch\_command](#input\_agent\_token\_fetch\_command) | Shell command that prints the rke2 agent join token to stdout on the node, for example a cloud CLI call that reads a secrets store. Required for node\_role worker; ignored otherwise. Sensitive: it is written to the 0600 /opt/kube-compute/secrets.env. | `string` | `null` | no |
+| <a name="input_agent_token"></a> [agent\_token](#input\_agent\_token) | The rke2 agent join token, used as it is. Set exactly one of agent\_token and agent\_token\_ssm for node\_role worker; ignored for other roles. Sensitive: it is written to the 0600 /opt/kube-compute/secrets.env. | `string` | `null` | no |
+| <a name="input_agent_token_ssm"></a> [agent\_token\_ssm](#input\_agent\_token\_ssm) | Where the node reads the rke2 agent join token: the name of an SSM Parameter Store SecureString and its region. The node role must be allowed to read it. Set exactly one of agent\_token and agent\_token\_ssm for node\_role worker; ignored for other roles. | <pre>object({<br/>    parameter = string<br/>    region    = string<br/>  })</pre> | `null` | no |
 | <a name="input_cert_mode"></a> [cert\_mode](#input\_cert\_mode) | Certificate issuer mode deployed by kube-platform. 'selfsigned' needs no dependencies. 'byo' expects a Secret named byo-ca-tls in the cert-manager namespace. 'acme' requires DNS-01 config (separate setup). | `string` | `"selfsigned"` | no |
 | <a name="input_cluster_agent_token"></a> [cluster\_agent\_token](#input\_cluster\_agent\_token) | Separate secret accepted only from agents (config.yaml agent-token), so a worker can join as an agent but never as a server. Used only for server-init. Sensitive: written to the 0600 /etc/rancher/rke2/config.yaml. | `string` | `null` | no |
 | <a name="input_cluster_fqdn"></a> [cluster\_fqdn](#input\_cluster\_fqdn) | Optional DNS name for the API/kubeconfig server and an extra TLS SAN. Null = use the node IP only. | `string` | `null` | no |
@@ -299,6 +302,8 @@ reads to report that a node needs a reboot. False leaves the node's packages as 
 | <a name="input_registration_address"></a> [registration\_address](#input\_registration\_address) | IP or FQDN of the existing cluster's registration endpoint (a control plane's registration\_address output). Required for server-join and worker. Optional for server-init: if set, the node probes it at boot and joins the cluster that answers (rejoin probe). | `string` | `null` | no |
 | <a name="input_registry_mirror_url"></a> [registry\_mirror\_url](#input\_registry\_mirror\_url) | Optional OCI registry mirror (Nexus/Harbor/Artifactory/any). Null = pull from upstream registries directly. | `string` | `null` | no |
 | <a name="input_rejoin_probe_addresses"></a> [rejoin\_probe\_addresses](#input\_rejoin\_probe\_addresses) | IPs or FQDNs a server-init node probes in order before it starts etcd. It joins the first cluster that answers and initializes a new one only if none does. Use it when registration\_address points at the node itself. Empty (the default) probes registration\_address. | `list(string)` | `[]` | no |
+| <a name="input_service_account_issuer_url"></a> [service\_account\_issuer\_url](#input\_service\_account\_issuer\_url) | Service account token issuer for every server. Sets the kube-apiserver flag service-account-issuer to this exact URL, with no trailing slash. Null keeps the RKE2 default issuer. | `string` | `null` | no |
+| <a name="input_service_account_keys_s3"></a> [service\_account\_keys\_s3](#input\_service\_account\_keys\_s3) | Where the genesis node publishes the public signing keys of the service account issuer: an S3 bucket and its region. It uploads keys.json after the node is Ready. Needs service\_account\_issuer\_url and an AWS node role that may put that one object. Null publishes nothing. | <pre>object({<br/>    bucket = string<br/>    region = string<br/>  })</pre> | `null` | no |
 | <a name="input_set_hostname"></a> [set\_hostname](#input\_set\_hostname) | Whether cloud-init sets hostname and fqdn from node\_name. true (the default) is required for a node with its own render, because RKE2 registers by OS hostname. false omits both keys, for a render shared by several VMs such as an Auto Scaling group. | `bool` | `true` | no |
 | <a name="input_trusted_ca_in_image"></a> [trusted\_ca\_in\_image](#input\_trusted\_ca\_in\_image) | Whether the node image already carries trusted\_ca\_pem at /etc/pki/ca-trust/source/anchors/trusted-ca.crt. If true, user data omits the PEM, but the value is still used for the containerd TLS pin. The boot program fails if the file is missing. | `bool` | `false` | no |
 | <a name="input_trusted_ca_pem"></a> [trusted\_ca\_pem](#input\_trusted\_ca\_pem) | Optional PEM cert(s) to add to the OS trust store via update-ca-trust, and to pin containerd's TLS verification of a registry\_mirror\_url host. Effect, not use case: a private CA, or null to skip. Sensitive: written directly into the cloud-init payload as the anchors file, base64-encoded. | `string` | `null` | no |
