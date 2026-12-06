@@ -456,3 +456,49 @@ run "server_init_probes_registration_address_by_default" {
     error_message = "a server-init node with no explicit probe list must probe registration_address"
   }
 }
+
+run "server_join_and_worker_agent_token_placement" {
+  command = plan
+
+  variables {
+    node_role            = "server-join"
+    node_name            = "test-cp-1"
+    registration_address = "10.0.0.10"
+    cluster_token        = "SUPERSECRETTOKEN123"
+    cluster_agent_token  = "SUPERSECRETAGENT456"
+  }
+
+  assert {
+    condition = anytrue([
+      for f in yamldecode(output.cloud_init_user_data).write_files :
+      strcontains(base64decode(f.content), "token: \"SUPERSECRETTOKEN123\"\nagent-token: \"SUPERSECRETAGENT456\"\n")
+      if f.path == "/etc/rancher/rke2/config.yaml"
+    ])
+    error_message = "a joining server must carry the agent-token too: RKE2 builds the node password from it, and a mismatch stops the server after a restart"
+  }
+  assert {
+    condition     = !strcontains(output.cloud_init_user_data, "SUPERSECRETAGENT456")
+    error_message = "the agent token must appear only inside the base64 file content, never as plaintext"
+  }
+}
+
+run "worker_config_has_no_agent_token_line" {
+  command = plan
+
+  variables {
+    node_role            = "worker"
+    node_name            = "test-worker-0"
+    registration_address = "10.0.0.10"
+    agent_token          = "tok"
+    cluster_agent_token  = "SUPERSECRETAGENT456"
+  }
+
+  assert {
+    condition = alltrue([
+      for f in yamldecode(output.cloud_init_user_data).write_files :
+      !strcontains(base64decode(f.content), "agent-token:") && !strcontains(base64decode(f.content), "SUPERSECRETAGENT456")
+      if f.path == "/etc/rancher/rke2/config.yaml"
+    ])
+    error_message = "a worker's config.yaml must not carry a server-side agent-token line"
+  }
+}

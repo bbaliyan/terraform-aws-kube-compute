@@ -423,7 +423,7 @@ locals {
     ]) : join("\n", concat([
       local.is_join ? local.join_server_line : "",
       var.cluster_token != null ? "token: ${jsonencode(var.cluster_token)}" : "",
-      local.is_init && var.cluster_agent_token != null ? "agent-token: ${jsonencode(var.cluster_agent_token)}" : "",
+      var.cluster_agent_token != null ? "agent-token: ${jsonencode(var.cluster_agent_token)}" : "",
       local.tls_san_section,
       local.server_static_block,
       ], local.service_account_issuer_block == "" ? [] : [local.service_account_issuer_block], [

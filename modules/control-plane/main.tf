@@ -228,7 +228,7 @@ module "node_bootstrap" {
   node_role                       = each.key == "0" ? "server-init" : "server-join"
   control_plane_taint             = local.control_plane_taint
   cluster_token                   = random_password.server_token.result
-  cluster_agent_token             = each.key == "0" ? random_password.agent_token.result : null
+  cluster_agent_token             = random_password.agent_token.result
   registration_address            = local.registration_address
   extra_tls_sans                  = [for v in [local.registration_address, local.wildcard_name] : v if v != null]
   trusted_ca_pem                  = var.trusted_ca_pem

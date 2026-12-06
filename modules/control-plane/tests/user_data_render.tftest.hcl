@@ -44,12 +44,34 @@ run "user_data_is_unchanged" {
   }
 
   assert {
-    condition     = sha256(aws_instance.control_plane["1"].user_data_base64) == "a64e42ba304a1182fc594f7e824b6e600d8589a6621b55ad7d2640cf3b38208e"
+    condition     = sha256(aws_instance.control_plane["1"].user_data_base64) == "02bc70a470c4b66cc1af945e535672b171122d7b94890c1d4f70c5a001f8846e"
     error_message = "the second node user data must render as before: got ${try(nonsensitive(sha256(aws_instance.control_plane["1"].user_data_base64)), "?")}"
   }
 
   assert {
-    condition     = sha256(aws_instance.control_plane["2"].user_data_base64) == "be396f69a5b1b92c2e2a6f4d2d2338ae576bdc0c04183b48d34f64c847522713"
+    condition     = sha256(aws_instance.control_plane["2"].user_data_base64) == "f6f6cc131f6b097268db074e0c6a0e63b93f7104e016296e04491f352ca8a908"
     error_message = "the third node user data must render as before: got ${try(nonsensitive(sha256(aws_instance.control_plane["2"].user_data_base64)), "?")}"
+  }
+}
+
+run "every_server_carries_the_agent_token" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for k in ["0", "1", "2"] : anytrue([
+        for f in yamldecode(module.node_bootstrap[k].cloud_init_user_data).write_files :
+        strcontains(base64decode(f.content), "agent-token: \"agent-token-for-the-render-test\"\n")
+        if f.path == "/etc/rancher/rke2/config.yaml"
+      ])
+    ])
+    error_message = "every control-plane node must carry the agent-token: a joined server with a different value fails after a restart"
+  }
+  assert {
+    condition = alltrue([
+      for k in ["0", "1", "2"] :
+      !strcontains(module.node_bootstrap[k].cloud_init_user_data, "agent-token-for-the-render-test")
+    ])
+    error_message = "the agent token must not appear as plaintext in the cloud-init payload"
   }
 }

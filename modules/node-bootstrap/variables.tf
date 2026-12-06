@@ -56,7 +56,7 @@ variable "cluster_token" {
 }
 
 variable "cluster_agent_token" {
-  description = "Separate secret accepted only from agents (config.yaml agent-token), so a worker can join as an agent but never as a server. Used only for server-init. Sensitive: written to the 0600 /etc/rancher/rke2/config.yaml."
+  description = "Separate secret accepted only from agents (config.yaml agent-token), so a worker can join as an agent but never as a server. Set it on every server: a server with a different value fails after a restart. Sensitive: written to the 0600 /etc/rancher/rke2/config.yaml."
   type        = string
   default     = null
   sensitive   = true

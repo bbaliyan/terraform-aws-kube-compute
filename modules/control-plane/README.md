@@ -124,8 +124,8 @@ This module generates its own join tokens directly (`random_password.server_toke
 are never exposed as raw values outside the module. `cluster_token` is the **server
 token**, used by both genesis and every `server-join` node. `cluster_agent_token` is the
 **agent token**, mirrored into an SSM `SecureString` that workers fetch via their own
-instance IAM role. Workers receive only the agent token, so a compromised worker cannot
-rejoin as control-plane/etcd.
+instance IAM role. Every control-plane node gets both tokens in its `config.yaml`. Workers
+receive only the agent token, so a compromised worker cannot rejoin as control-plane/etcd.
 
 One security group carries east-west traffic: `aws_security_group.cluster` (self-referencing,
 every member, exposed as `cluster_security_group_id` for an `aws-node-pool` unit to attach
@@ -133,6 +133,22 @@ to by id). It admits all traffic among members, workers included, so etcd (2379-
 limited to control-plane nodes. `registration_address` is what a joining node's
 `--server` flag targets — for `control_plane_count = 1` this is the control-plane node's private
 IP.
+
+## Set the join tokens once
+
+RKE2 keeps the `server/cred/passwd` file in its datastore. It builds the file from the
+`token` and the `agent-token` of each server. If the servers disagree, or if a value changes later,
+every server fails after a restart. The log says the `server/cred/passwd` file is newer than
+the datastore. This is upstream k3s-io/k3s#14983. So every control-plane node gets both
+tokens, and you must not change either token after the cluster exists.
+
+If a cluster was built before this fix, repair it. Do these steps on one joined server at a
+time, and wait until the server is ready before the next one:
+
+1. Add `agent-token: "<agent token>"` to `/etc/rancher/rke2/config.yaml`.
+2. Move `/var/lib/rancher/rke2/server/cred/passwd` aside.
+3. Run `systemctl restart rke2-server`.
+4. Run `kubectl get node <name>` and verify that the node is `Ready`.
 
 ## HA control plane (`control_plane_count` > 1)
 
